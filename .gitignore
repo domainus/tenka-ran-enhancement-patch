@@ -1,0 +1,12 @@
+*
+!.gitignore
+!LICENSE
+!README.md
+!Makefile
+!apply_patch.py
+!rgss3a.py
+!rvdata2.py
+!options.rb
+!tr_scaler.c
+!tr_scaler.dll
+!test_patch.py
