@@ -22,26 +22,19 @@ Contains **no game assets**—only standalone source code, a zero-CRT GPU scaler
   - Fixes inverted/garbled `Vocab` battle message argument order (`ActorLoss`, `ActorDrain`, `EnemyDrain`, `BuffAdd`, `DebuffAdd`, `BuffRemove`, `EnemyNoHit`, `ExpTotal`, `ActorDamage`, `ActorRecovery`, `EnemyRecovery`) and game-over EXP penalty phrasing.
   - Romanizes the remaining Japanese resource/plugin/artist credits in the Staff Roll (`Map016`) and fixes `"patiens"` → `"patients"`.
 
-## Installation
+## Installation (Drag & Drop)
 
-1. Download the latest release ZIP (or clone this repo and run `make` to build `tr_scaler.dll`).
-2. Run the patcher against your Tenka Ran game folder (works with both loose `Data/Scripts.rvdata2` and encrypted `Game.rgss3a`):
-   ```bash
-   python3 apply_patch.py "/path/to/Tenka Ran EN"
-   ```
-3. Launch `Game.exe` normally.
+1. Download `TenkaRan-Enhancement-Patch-v0.2.0-DragAndDrop.zip` from the [latest release](https://github.com/domainus/tenka-ran-enhancement-patch/releases/latest).
+2. Extract all files directly into your Tenka Ran folder (beside `Game.exe`), overwriting `Game.ini` when prompted.
+3. Launch `Game.exe` normally — no Python or Proton launch options required (`tr_scaler.dll` proxies `System\RGSS301.dll` and loads `tr_options.rb` at startup without modifying `Data/Scripts.rvdata2`).
    - Open **Options** from the Title Screen, the in-game menu, or anytime via **F10**.
    - Press **F11** anytime to toggle Windowed Fullscreen.
 
-## Uninstall / Restore
+## Uninstall
 
-To restore the exact original `Data/Scripts.rvdata2` (or `Game.rgss3a`) byte for byte and remove `tr_scaler.dll`:
+Edit `Game.ini` and change `library =tr_scaler.dll` back to `library =System\RGSS301.dll` (and optionally delete `tr_scaler.dll`, `tr_options.rb`, and `Options.ini`). Save files (`Save*.rvdata2`) and `Data/Scripts.rvdata2` are never modified.
 
-```bash
-python3 apply_patch.py --restore "/path/to/Tenka Ran EN"
-```
-
-Save files (`Save*.rvdata2`) and `Game.ini` are never modified by the installer.
+> **Alternative (CLI installer):** If you prefer to inject into `Data/Scripts.rvdata2` or `Game.rgss3a` without touching `Game.ini`, run `python3 apply_patch.py "/path/to/Tenka Ran EN"` (reversible via `--restore`).
 
 ## Verification
 

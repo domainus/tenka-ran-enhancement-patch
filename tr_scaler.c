@@ -659,10 +659,209 @@ __declspec(dllexport) int WINAPI tr_scaler_backend(void) {
     return g_active_backend;
 }
 
+static HINSTANCE g_hinst = NULL;
+
+/* =========================================================================
+ * RGSS301.dll transparent proxy + drag-and-drop script loader
+ *
+ * When Game.ini sets `library =tr_scaler.dll`, Game.exe loads this DLL
+ * directly (no WINEDLLOVERRIDES needed on Proton/Wine/SteamOS). We forward
+ * all 27 RGSS301.dll exports to the untouched `System\RGSS301.dll` and hook
+ * `Kernel#rgss_main` right before `RGSSGameMain` so `tr_options.rb` loads
+ * immediately before `SceneManager.run` without modifying Scripts.rvdata2.
+ * ========================================================================= */
+typedef int  (__cdecl *PFN_RGSSSetupRTP)(uintptr_t, uintptr_t, uintptr_t);
+typedef void (__cdecl *PFN_RGSSSetupFonts)(void);
+typedef void (__cdecl *PFN_RGSSInitialize3)(HMODULE);
+typedef int  (__cdecl *PFN_RGSSEval)(const char *);
+typedef void (__cdecl *PFN_RGSSGameMain)(HWND, const wchar_t *, const wchar_t *);
+typedef void (__cdecl *PFN_RGSSFinalize)(void);
+
+static HMODULE g_rgss3 = NULL;
+static PFN_RGSSSetupRTP    p_RGSSSetupRTP    = NULL;
+static PFN_RGSSSetupFonts  p_RGSSSetupFonts  = NULL;
+static PFN_RGSSInitialize3 p_RGSSInitialize3 = NULL;
+static PFN_RGSSEval        p_RGSSEval        = NULL;
+static PFN_RGSSGameMain    p_RGSSGameMain    = NULL;
+static PFN_RGSSFinalize    p_RGSSFinalize    = NULL;
+
+static FARPROC p_RGSSAddRTPPath      = NULL;
+static FARPROC p_RGSSAudioFinalize   = NULL;
+static FARPROC p_RGSSAudioInitialize = NULL;
+static FARPROC p_RGSSClearRTPPath    = NULL;
+static FARPROC p_RGSSErrorMessage    = NULL;
+static FARPROC p_RGSSErrorType       = NULL;
+static FARPROC p_RGSSGC              = NULL;
+static FARPROC p_RGSSGetBool         = NULL;
+static FARPROC p_RGSSGetDouble       = NULL;
+static FARPROC p_RGSSGetInt          = NULL;
+static FARPROC p_RGSSGetPathWithRTP  = NULL;
+static FARPROC p_RGSSGetRTPPath      = NULL;
+static FARPROC p_RGSSGetStringACP    = NULL;
+static FARPROC p_RGSSGetStringUTF16  = NULL;
+static FARPROC p_RGSSGetStringUTF8   = NULL;
+static FARPROC p_RGSSGetSymbol       = NULL;
+static FARPROC p_RGSSGetTable        = NULL;
+static FARPROC p_RGSSSetString       = NULL;
+static FARPROC p_RGSSSetStringACP    = NULL;
+static FARPROC p_RGSSSetStringUTF16  = NULL;
+static FARPROC p_RGSSSetStringUTF8   = NULL;
+
+static HMODULE ensure_rgss3(void) {
+    if (g_rgss3) return g_rgss3;
+    if (g_hinst) {
+        char path[MAX_PATH + 32];
+        DWORD n = GetModuleFileNameA(g_hinst, path, MAX_PATH);
+        if (n > 0 && n < MAX_PATH) {
+            int slash = -1;
+            for (DWORD i = 0; i < n; i++) {
+                if (path[i] == '\\' || path[i] == '/') slash = (int)i;
+            }
+            if (slash >= 0) {
+                const char *sub = "System\\RGSS301.dll";
+                int k = slash + 1;
+                for (int j = 0; sub[j] && k < (int)sizeof(path) - 1; j++) {
+                    path[k++] = sub[j];
+                }
+                path[k] = '\0';
+                g_rgss3 = LoadLibraryA(path);
+            }
+        }
+    }
+    if (!g_rgss3) g_rgss3 = LoadLibraryA("System\\RGSS301.dll");
+    if (!g_rgss3) g_rgss3 = LoadLibraryA("RGSS301.dll");
+    if (!g_rgss3) return NULL;
+
+    p_RGSSSetupRTP        = (PFN_RGSSSetupRTP)(void *)GetProcAddress(g_rgss3, "RGSSSetupRTP");
+    p_RGSSSetupFonts      = (PFN_RGSSSetupFonts)(void *)GetProcAddress(g_rgss3, "RGSSSetupFonts");
+    p_RGSSInitialize3     = (PFN_RGSSInitialize3)(void *)GetProcAddress(g_rgss3, "RGSSInitialize3");
+    p_RGSSEval            = (PFN_RGSSEval)(void *)GetProcAddress(g_rgss3, "RGSSEval");
+    p_RGSSGameMain        = (PFN_RGSSGameMain)(void *)GetProcAddress(g_rgss3, "RGSSGameMain");
+    p_RGSSFinalize        = (PFN_RGSSFinalize)(void *)GetProcAddress(g_rgss3, "RGSSFinalize");
+
+    p_RGSSAddRTPPath      = GetProcAddress(g_rgss3, "RGSSAddRTPPath");
+    p_RGSSAudioFinalize   = GetProcAddress(g_rgss3, "RGSSAudioFinalize");
+    p_RGSSAudioInitialize = GetProcAddress(g_rgss3, "RGSSAudioInitialize");
+    p_RGSSClearRTPPath    = GetProcAddress(g_rgss3, "RGSSClearRTPPath");
+    p_RGSSErrorMessage    = GetProcAddress(g_rgss3, "RGSSErrorMessage");
+    p_RGSSErrorType       = GetProcAddress(g_rgss3, "RGSSErrorType");
+    p_RGSSGC              = GetProcAddress(g_rgss3, "RGSSGC");
+    p_RGSSGetBool         = GetProcAddress(g_rgss3, "RGSSGetBool");
+    p_RGSSGetDouble       = GetProcAddress(g_rgss3, "RGSSGetDouble");
+    p_RGSSGetInt          = GetProcAddress(g_rgss3, "RGSSGetInt");
+    p_RGSSGetPathWithRTP  = GetProcAddress(g_rgss3, "RGSSGetPathWithRTP");
+    p_RGSSGetRTPPath      = GetProcAddress(g_rgss3, "RGSSGetRTPPath");
+    p_RGSSGetStringACP    = GetProcAddress(g_rgss3, "RGSSGetStringACP");
+    p_RGSSGetStringUTF16  = GetProcAddress(g_rgss3, "RGSSGetStringUTF16");
+    p_RGSSGetStringUTF8   = GetProcAddress(g_rgss3, "RGSSGetStringUTF8");
+    p_RGSSGetSymbol       = GetProcAddress(g_rgss3, "RGSSGetSymbol");
+    p_RGSSGetTable        = GetProcAddress(g_rgss3, "RGSSGetTable");
+    p_RGSSSetString       = GetProcAddress(g_rgss3, "RGSSSetString");
+    p_RGSSSetStringACP    = GetProcAddress(g_rgss3, "RGSSSetStringACP");
+    p_RGSSSetStringUTF16  = GetProcAddress(g_rgss3, "RGSSSetStringUTF16");
+    p_RGSSSetStringUTF8   = GetProcAddress(g_rgss3, "RGSSSetStringUTF8");
+    return g_rgss3;
+}
+
+static const char TR_BOOTSTRAP_RUBY[] =
+    "unless defined?($__tr_dnd_hooked)\n"
+    "  $__tr_dnd_hooked = true\n"
+    "  $__tr_dnd_in_wrap = false\n"
+    "  $__tr_dnd_loaded = false\n"
+    "  $__tr_dnd_gen = 0\n"
+    "  module ::SceneManager\n"
+    "    def self.singleton_method_added(name)\n"
+    "      return unless name == :run && !$__tr_dnd_in_wrap && !$__tr_dnd_loaded\n"
+    "      $__tr_dnd_in_wrap = true\n"
+    "      gen = ($__tr_dnd_gen += 1)\n"
+    "      prev = \"__tr_dnd_prev_run_#{gen}\"\n"
+    "      (class << self; self; end).class_eval(<<-RUBY)\n"
+    "        alias #{prev} run\n"
+    "        def run(*args, &blk)\n"
+    "          unless $__tr_dnd_loaded\n"
+    "            $__tr_dnd_loaded = true\n"
+    "            (class << self; self; end).class_eval(\"alias run #{prev}\")\n"
+    "            unless defined?(TROptions)\n"
+    "              p = File.exist?('tr_options.rb') ? 'tr_options.rb' : 'options.rb'\n"
+    "              if File.exist?(p)\n"
+    "                s = File.open(p, 'rb') { |f| f.read }\n"
+    "                s.force_encoding('UTF-8') if s.respond_to?(:force_encoding)\n"
+    "                eval(s, TOPLEVEL_BINDING, p, 1)\n"
+    "              end\n"
+    "            end\n"
+    "            return self.run(*args, &blk)\n"
+    "          end\n"
+    "          #{prev}(*args, &blk)\n"
+    "        end\n"
+    "      RUBY\n"
+    "      $__tr_dnd_in_wrap = false\n"
+    "    end\n"
+    "  end\n"
+    "end\n";
+
+__declspec(dllexport) int __cdecl RGSSSetupRTP(uintptr_t a, uintptr_t b, uintptr_t c) {
+    if (!ensure_rgss3() || !p_RGSSSetupRTP) return 0;
+    return p_RGSSSetupRTP(a, b, c);
+}
+
+__declspec(dllexport) void __cdecl RGSSSetupFonts(void) {
+    if (ensure_rgss3() && p_RGSSSetupFonts) p_RGSSSetupFonts();
+}
+
+__declspec(dllexport) void __cdecl RGSSInitialize3(HMODULE hDll) {
+    (void)hDll;
+    HMODULE real = ensure_rgss3();
+    if (real && p_RGSSInitialize3) p_RGSSInitialize3(real);
+}
+
+__declspec(dllexport) int __cdecl RGSSEval(const char *code) {
+    if (!ensure_rgss3() || !p_RGSSEval) return -1;
+    return p_RGSSEval(code);
+}
+
+__declspec(dllexport) void __cdecl RGSSGameMain(HWND hWnd, const wchar_t *scripts, const wchar_t *rgssad) {
+    if (!ensure_rgss3() || !p_RGSSGameMain) return;
+    if (p_RGSSEval) p_RGSSEval(TR_BOOTSTRAP_RUBY);
+    p_RGSSGameMain(hWnd, scripts, rgssad);
+}
+
+__declspec(dllexport) void __cdecl RGSSFinalize(void) {
+    tr_scaler_shutdown();
+    if (ensure_rgss3() && p_RGSSFinalize) p_RGSSFinalize();
+}
+
+#define DEFINE_RGSS_FWD(name) \
+    __declspec(dllexport) __attribute__((naked)) void __cdecl name(void) { \
+        __asm__ __volatile__("jmp *%0" : : "m"(p_##name)); \
+    }
+
+DEFINE_RGSS_FWD(RGSSAddRTPPath)
+DEFINE_RGSS_FWD(RGSSAudioFinalize)
+DEFINE_RGSS_FWD(RGSSAudioInitialize)
+DEFINE_RGSS_FWD(RGSSClearRTPPath)
+DEFINE_RGSS_FWD(RGSSErrorMessage)
+DEFINE_RGSS_FWD(RGSSErrorType)
+DEFINE_RGSS_FWD(RGSSGC)
+DEFINE_RGSS_FWD(RGSSGetBool)
+DEFINE_RGSS_FWD(RGSSGetDouble)
+DEFINE_RGSS_FWD(RGSSGetInt)
+DEFINE_RGSS_FWD(RGSSGetPathWithRTP)
+DEFINE_RGSS_FWD(RGSSGetRTPPath)
+DEFINE_RGSS_FWD(RGSSGetStringACP)
+DEFINE_RGSS_FWD(RGSSGetStringUTF16)
+DEFINE_RGSS_FWD(RGSSGetStringUTF8)
+DEFINE_RGSS_FWD(RGSSGetSymbol)
+DEFINE_RGSS_FWD(RGSSGetTable)
+DEFINE_RGSS_FWD(RGSSSetString)
+DEFINE_RGSS_FWD(RGSSSetStringACP)
+DEFINE_RGSS_FWD(RGSSSetStringUTF16)
+DEFINE_RGSS_FWD(RGSSSetStringUTF8)
+
 BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
-    (void)hinst;
     (void)reserved;
-    if (reason == DLL_PROCESS_DETACH) {
+    if (reason == DLL_PROCESS_ATTACH) {
+        g_hinst = hinst;
+    } else if (reason == DLL_PROCESS_DETACH) {
         shutdown_backends();
     }
     return TRUE;
