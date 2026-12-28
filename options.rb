@@ -141,6 +141,68 @@ module TROptions
   NAME_TO_VK   = {}
   KEY_NAMES.each { |vk, name| NAME_TO_VK[name.upcase] = vk }
 
+  PAD_CONNECTED = 0x80000000
+  PAD_DIR_BITS  = {
+    :UP    => 0x0001 | 0x00040000,
+    :DOWN  => 0x0002 | 0x00080000,
+    :LEFT  => 0x0004 | 0x00100000,
+    :RIGHT => 0x0008 | 0x00200000
+  }
+  PAD_BTN_NAMES = {
+    0x1000  => "A",
+    0x2000  => "B",
+    0x4000  => "X",
+    0x8000  => "Y",
+    0x0100  => "LB",
+    0x0200  => "RB",
+    0x10000 => "LT",
+    0x20000 => "RT",
+    0x0010  => "Start",
+    0x0020  => "Back",
+    0x0040  => "L3",
+    0x0080  => "R3"
+  }
+  BINDABLE_PAD_BITS = [
+    0x1000, 0x2000, 0x4000, 0x8000,
+    0x0100, 0x0200, 0x10000, 0x20000,
+    0x0010, 0x0020, 0x0040, 0x0080
+  ]
+  NAME_TO_PAD = {}
+  PAD_BTN_NAMES.each { |bit, name| NAME_TO_PAD[name.upcase] = bit }
+
+  PAD_ACTIONS = [
+    [:C,          "Pad: Confirm / Interact"],
+    [:B,          "Pad: Cancel / Menu"],
+    [:A,          "Pad: Dash / Fast Battle"],
+    [:L,          "Pad: Page Up"],
+    [:R,          "Pad: Page Down / Hide"],
+    [:SKIP,       "Pad: Message Skip"],
+    [:OPTIONS,    "Pad: Options Menu"],
+    [:FULLSCREEN, "Pad: Fullscreen"]
+  ]
+
+  PAD_PRESET_XBOX = {
+    :C          => 0x1000,  # A
+    :B          => 0x2000,  # B
+    :A          => 0x4000,  # X
+    :L          => 0x0100,  # LB
+    :R          => 0x0200,  # RB
+    :SKIP       => 0x20000, # RT
+    :OPTIONS    => 0x0010,  # Start
+    :FULLSCREEN => 0x0020   # Back
+  }
+
+  PAD_PRESET_NINTENDO = {
+    :C          => 0x2000,  # B
+    :B          => 0x1000,  # A
+    :A          => 0x8000,  # Y
+    :L          => 0x0100,  # LB
+    :R          => 0x0200,  # RB
+    :SKIP       => 0x20000, # RT
+    :OPTIONS    => 0x0010,  # Start
+    :FULLSCREEN => 0x0020   # Back
+  }
+
   DEFAULTS = {
     :display_mode      => 0,     # 0=Windowed, 1=Borderless, 2=Windowed Fullscreen, 3=Fullscreen
     :resolution        => 0,     # index in RESOLUTIONS (0 = 640x480)
@@ -172,7 +234,7 @@ module TROptions
   }
 
   class << self
-    attr_reader :data, :bindings, :window_opacity_version, :font_version
+    attr_reader :data, :bindings, :pad_bindings, :window_opacity_version, :font_version
     attr_accessor :skip_toggled
 
     def init
@@ -184,6 +246,7 @@ module TROptions
       @unfocused_muted = false
       @data = {}
       @bindings = {}
+      @pad_bindings = {}
       reset_defaults_in_memory
       load
       apply_all(false)
@@ -192,11 +255,17 @@ module TROptions
     def reset_defaults_in_memory
       DEFAULTS.each { |k, v| @data[k] = v }
       apply_preset_in_memory(PRESET_CLASSIC)
+      apply_pad_preset_in_memory(PAD_PRESET_XBOX)
     end
 
     def apply_preset_in_memory(preset)
       @bindings = {}
       preset.each { |sym, vks| @bindings[sym] = vks.dup }
+    end
+
+    def apply_pad_preset_in_memory(preset)
+      @pad_bindings = {}
+      preset.each { |sym, bit| @pad_bindings[sym] = bit }
     end
 
     def clone_bindings(src)
@@ -284,6 +353,53 @@ module TROptions
       new_list = [new_vk]
       old_list[1..-1].each { |vk| new_list << vk unless vk == new_vk } if old_list.size > 1
       @bindings[sym] = new_list
+      save
+      true
+    end
+
+    def pad_button_name(bit)
+      return "Unbound" unless bit && bit != 0
+      PAD_BTN_NAMES[bit] || sprintf("0x%X", bit)
+    end
+
+    def pad_binding_label(sym)
+      pad_button_name(@pad_bindings[sym])
+    end
+
+    def pad_bindings_equal?(other)
+      PAD_ACTIONS.all? { |sym, _| @pad_bindings[sym] == other[sym] }
+    end
+
+    def current_pad_preset_index
+      return 0 if pad_bindings_equal?(PAD_PRESET_XBOX)
+      return 1 if pad_bindings_equal?(PAD_PRESET_NINTENDO)
+      2
+    end
+
+    def current_pad_preset_name
+      ["Xbox (A=OK)", "Nintendo (B=OK)", "Custom"][current_pad_preset_index]
+    end
+
+    def set_pad_preset(index)
+      if index == 0
+        apply_pad_preset_in_memory(PAD_PRESET_XBOX)
+      elsif index == 1
+        apply_pad_preset_in_memory(PAD_PRESET_NINTENDO)
+      end
+      save
+    end
+
+    def rebind_pad(sym, new_bit)
+      return false unless PAD_BTN_NAMES[new_bit]
+      old_bit = @pad_bindings[sym]
+      PAD_ACTIONS.each do |other_sym, _|
+        next if other_sym == sym
+        if @pad_bindings[other_sym] == new_bit
+          @pad_bindings[other_sym] = old_bit
+          break
+        end
+      end
+      @pad_bindings[sym] = new_bit
       save
       true
     end
@@ -478,6 +594,17 @@ module TROptions
               vks << vk if vk && KEY_NAMES[vk] && !vks.include?(vk)
             end
             @bindings[sym] = vks unless vks.empty?
+          elsif section == "Gamepad"
+            sym = k.upcase.to_sym
+            next unless @pad_bindings.key?(sym)
+            t = v.strip.upcase
+            bit = NAME_TO_PAD[t]
+            if !bit && t =~ /\A0X([0-9A-F]+)\z/
+              bit = $1.to_i(16)
+            elsif !bit && t =~ /\A\d+\z/
+              bit = t.to_i
+            end
+            @pad_bindings[sym] = bit if bit && PAD_BTN_NAMES[bit]
           else
             sym = k.to_sym
             next unless DEFAULTS.key?(sym)
@@ -542,6 +669,11 @@ module TROptions
       ACTIONS.each do |sym, _|
         names = (@bindings[sym] || []).map { |vk| key_name(vk) }
         lines << "#{sym}=#{names.join(",")}"
+      end
+      lines << ""
+      lines << "[Gamepad]"
+      PAD_ACTIONS.each do |sym, _|
+        lines << "#{sym}=#{pad_button_name(@pad_bindings[sym])}"
       end
       tmp = "#{CONFIG_FILE}.tmp"
       File.open(tmp, "w:utf-8") { |f| f.write(lines.join("\n") + "\n") }
@@ -655,6 +787,17 @@ module TROptions
 
     def self.key_down?(vk)
       (key_state(vk) & 0x8000) != 0
+    end
+
+    def self.gamepad_poll
+      unless @gp_checked
+        @gp_checked = true
+        @gp_fn = Win32API.new("tr_scaler.dll", "tr_gamepad_poll", "V", "L") rescue nil
+      end
+      return 0 unless @gp_fn
+      @gp_fn.call
+    rescue Exception
+      0
     end
 
     def self.work_area(h = nil)
@@ -1444,6 +1587,10 @@ module TROptions
         @vk_prev = {}
         @vk_tapped = {}
         @vk_guard = {}
+        @pad_raw = 0
+        @pad_mask = 0
+        @pad_prev = 0
+        @pad_connected = false
         @skip_latch_once = true
         @was_focused = true
         # Flush any stale GetAsyncKeyState latch bits at startup
@@ -1469,7 +1616,16 @@ module TROptions
         init
         MANAGED_SYMS.each do |sym|
           kb_vks = TROptions.bindings[sym]
-          if kb_vks && kb_vks.any? { |vk| @vk_down[vk] }
+          kb_held = kb_vks && kb_vks.any? { |vk| @vk_down[vk] }
+          pad_held = false
+          if @pad_connected
+            if PAD_DIR_BITS[sym]
+              pad_held = (@pad_raw & PAD_DIR_BITS[sym]) != 0
+            elsif (pb = TROptions.pad_bindings[sym]) && pb != 0
+              pad_held = (@pad_raw & pb) != 0
+            end
+          end
+          if kb_held || pad_held
             @hold[sym] = 2 if (@hold[sym] || 0) < 2
           end
         end
@@ -1501,6 +1657,12 @@ module TROptions
           end
         end
 
+        # Snapshot XInput gamepad state once per frame
+        @pad_prev = @pad_mask
+        @pad_raw = focused ? Win32.gamepad_poll : 0
+        @pad_connected = (@pad_raw & PAD_CONNECTED) != 0
+        @pad_mask = @pad_connected ? (@pad_raw & 0x0003FFFF) : 0
+
         if @capturing
           MANAGED_SYMS.each do |s|
             @hold[s] = 0
@@ -1513,9 +1675,19 @@ module TROptions
 
         # On focus regain, suppress trigger? for keys/buttons already held (e.g. Alt+Tab)
         if just_refocused
+          @pad_prev = @pad_mask
           MANAGED_SYMS.each do |sym|
             kb_vks = TROptions.bindings[sym]
-            if kb_vks && kb_vks.any? { |vk| @vk_down[vk] }
+            kb_held = kb_vks && kb_vks.any? { |vk| @vk_down[vk] }
+            pad_held = false
+            if @pad_connected
+              if PAD_DIR_BITS[sym]
+                pad_held = (@pad_raw & PAD_DIR_BITS[sym]) != 0
+              elsif (pb = TROptions.pad_bindings[sym]) && pb != 0
+                pad_held = (@pad_raw & pb) != 0
+              end
+            end
+            if kb_held || pad_held
               @hold[sym] = 2 if (@hold[sym] || 0) < 2
             else
               @hold[sym] = 0
@@ -1528,27 +1700,38 @@ module TROptions
           return
         end
 
-        # F10 toggles Options menu (when F10 is not rebound to a game action)
-        if focused && (@vk_down[0x79] && !@vk_prev[0x79] || @vk_tapped[0x79])
-          f10_bound = TROptions.bindings.values.any? { |list| list && list.include?(0x79) }
-          TROptions.toggle_options_scene unless f10_bound
+        # F10 or bound Controller Options button toggles Options menu
+        pad_opt_bit = @pad_connected ? (TROptions.pad_bindings[:OPTIONS] || 0) : 0
+        pad_opt_trig = pad_opt_bit != 0 && ((@pad_mask & pad_opt_bit) != 0) && ((@pad_prev & pad_opt_bit) == 0)
+        if (focused && (@vk_down[0x79] && !@vk_prev[0x79] || @vk_tapped[0x79]) &&
+            !TROptions.bindings.values.any? { |list| list && list.include?(0x79) }) || pad_opt_trig
+          TROptions.toggle_options_scene
         end
 
-        # F11 toggles Windowed Fullscreen (when F11 is not rebound to a game action)
-        if focused && (@vk_down[0x7A] && !@vk_prev[0x7A] || @vk_tapped[0x7A])
-          f11_bound = TROptions.bindings.values.any? { |list| list && list.include?(0x7A) }
-          TROptions.toggle_windowed_fullscreen unless f11_bound
+        # F11 or bound Controller Fullscreen button toggles Windowed Fullscreen
+        pad_fs_bit = @pad_connected ? (TROptions.pad_bindings[:FULLSCREEN] || 0) : 0
+        pad_fs_trig = pad_fs_bit != 0 && ((@pad_mask & pad_fs_bit) != 0) && ((@pad_prev & pad_fs_bit) == 0)
+        if (focused && (@vk_down[0x7A] && !@vk_prev[0x7A] || @vk_tapped[0x7A]) &&
+            !TROptions.bindings.values.any? { |list| list && list.include?(0x7A) }) || pad_fs_trig
+          TROptions.toggle_windowed_fullscreen
         end
 
         MANAGED_SYMS.each do |sym|
           kb_vks = TROptions.bindings[sym]
           custom_down = kb_vks ? kb_vks.any? { |vk| @vk_down[vk] || @vk_tapped[vk] } : false
 
-          # Keep native gamepad working without letting a released RGSS3 default
-          # keyboard key (e.g. W->:R, S->:Y, A->:X, D->:Z) masquerade as a gamepad
-          # press while RGSS3's cached key state catches up to GetAsyncKeyState.
           gp_down = false
-          if sym != :SKIP
+          if @pad_connected
+            # Drive gamepad directly from rebindable XInput bindings (suppressing stock RGSS3 pad mapping)
+            @orig_prev[sym] = Input.tr_orig_press?(sym) if sym != :SKIP
+            @gp_active[sym] = false
+            if PAD_DIR_BITS[sym]
+              gp_down = (@pad_raw & PAD_DIR_BITS[sym]) != 0
+            elsif (pb = TROptions.pad_bindings[sym]) && pb != 0
+              gp_down = (@pad_raw & pb) != 0
+            end
+          elsif sym != :SKIP
+            # Fallback for non-XInput DirectInput gamepads
             orig_now = Input.tr_orig_press?(sym)
             orig_was = @orig_prev[sym] ? true : false
             @orig_prev[sym] = orig_now
@@ -1631,6 +1814,19 @@ module TROptions
       def newly_pressed_vk
         BINDABLE_VKS.each do |vk|
           return vk if (@vk_down[vk] && !@vk_prev[vk]) || @vk_tapped[vk]
+        end
+        nil
+      end
+
+      def any_pad_down?
+        return false unless @pad_connected
+        BINDABLE_PAD_BITS.any? { |b| (@pad_mask & b) != 0 }
+      end
+
+      def newly_pressed_pad
+        return nil unless @pad_connected
+        BINDABLE_PAD_BITS.each do |b|
+          return b if ((@pad_mask & b) != 0) && ((@pad_prev & b) == 0)
         end
         nil
       end
@@ -2633,22 +2829,36 @@ class Window_OptionsList < Window_Selectable
 
   def controls_items
     rows = [
-      {:type => :preset, :key => :control_preset, :label => "Control Preset",
-       :help => "Switch Classic or WASD preset. Gamepads stay active."}
+      {:type => :preset, :key => :control_preset, :label => "Keyboard Preset",
+       :help => "Switch Classic or WASD keyboard preset."}
     ]
     TROptions::ACTIONS.each do |sym, label|
       rows << {
         :type   => :bind,
         :key    => sym,
         :label  => label,
-        :help   => "Press Confirm to rebind #{label}."
+        :help   => "Press Confirm to rebind keyboard key for #{label}."
+      }
+    end
+    rows << {
+      :type  => :pad_preset,
+      :key   => :pad_preset,
+      :label => "Controller Preset",
+      :help  => "Switch Xbox (A=OK) or Nintendo (B=OK) controller preset."
+    }
+    TROptions::PAD_ACTIONS.each do |sym, label|
+      rows << {
+        :type   => :pad_bind,
+        :key    => sym,
+        :label  => label,
+        :help   => "Press Confirm, then press any controller button to bind."
       }
     end
     rows << {
       :type  => :action,
       :key   => :reset_controls,
-      :label => "Reset Controls to Classic",
-      :help  => "Restore all keyboard bindings to Classic defaults."
+      :label => "Reset All Controls",
+      :help  => "Restore all keyboard and controller bindings to defaults."
     }
     rows
   end
@@ -2695,8 +2905,12 @@ class Window_OptionsList < Window_Selectable
       end
     when :preset
       TROptions.current_preset_name
+    when :pad_preset
+      TROptions.current_pad_preset_name
     when :bind
       TROptions.binding_label(item[:key])
+    when :pad_bind
+      TROptions.pad_binding_label(item[:key])
     else
       ""
     end
@@ -2729,8 +2943,8 @@ class Window_OptionsList < Window_Selectable
       draw_gauge(val_x, rect.y - 2, gauge_w, rate, tp_gauge_color1, tp_gauge_color2) if gauge_w > 32
       change_color(system_color, applicable)
       draw_text(val_x + gauge_w + 4, rect.y, 60, rect.height, value_text(item), 2)
-    elsif item[:type] == :bind
-      change_color(text_color(14), applicable)
+    elsif item[:type] == :bind || item[:type] == :pad_bind
+      change_color(item[:type] == :pad_bind ? text_color(23) : text_color(14), applicable)
       draw_text(val_x, rect.y, val_w, rect.height, value_text(item), 2)
     else
       change_color(system_color, applicable)
@@ -2744,9 +2958,9 @@ class Window_OptionsList < Window_Selectable
     if item
       tabs = TROptions.tab_hint_label
       hint = case item[:type]
-             when :bind   then "Confirm: Rebind  |  #{tabs}: Tabs  |  Cancel: Back"
-             when :action then "Confirm: Execute  |  #{tabs}: Tabs  |  Cancel: Back"
-             else              "Left/Right: Change  |  #{tabs}: Tabs  |  Cancel: Back"
+             when :bind, :pad_bind then "Confirm: Rebind  |  #{tabs}: Tabs  |  Cancel: Back"
+             when :action          then "Confirm: Execute  |  #{tabs}: Tabs  |  Cancel: Back"
+             else                       "Left/Right: Change  |  #{tabs}: Tabs  |  Cancel: Back"
              end
       @help_window.set_text("#{item[:help]}\n\\C[8]#{hint}\\C[0]")
     else
@@ -2770,13 +2984,13 @@ class Window_OptionsList < Window_Selectable
     item = current_item
     return unless item
     case item[:type]
-    when :bind
+    when :bind, :pad_bind
       Sound.play_ok
       call_handler(:rebind)
     when :action
       Sound.play_ok
       call_handler(:action)
-    when :toggle, :cycle, :preset
+    when :toggle, :cycle, :preset, :pad_preset
       adjust_current(1)
     when :slider
       Sound.play_ok if item[:key] == :se_volume || item[:key] == :master_volume
@@ -2810,6 +3024,14 @@ class Window_OptionsList < Window_Selectable
       cur = TROptions.current_preset_index
       nxt = (cur == 0 ? 1 : 0)
       TROptions.set_preset(nxt)
+      Sound.play_cursor
+      refresh
+      update_help
+      return
+    when :pad_preset
+      cur = TROptions.current_pad_preset_index
+      nxt = (cur == 0 ? 1 : 0)
+      TROptions.set_pad_preset(nxt)
       Sound.play_cursor
       refresh
       update_help
@@ -2874,15 +3096,16 @@ class Window_KeyCapture < Window_Base
     hide
   end
 
-  def show_prompt(label, sym, seconds_left)
+  def show_prompt(label, sym, seconds_left, is_pad = false)
     contents.clear
     reset_font_settings
     change_color(system_color)
     draw_text(0, 0, contents_width, line_height, "Rebind: #{label}", 1)
     change_color(normal_color)
-    draw_text(0, 32, contents_width, line_height, "Press any new key...", 1)
+    prompt = is_pad ? "Press any controller button..." : "Press any new key..."
+    draw_text(0, 32, contents_width, line_height, prompt, 1)
     change_color(text_color(8))
-    cancel_hint = sym == :B ? "Wait #{seconds_left}s to cancel" : "Press Esc or wait #{seconds_left}s to cancel"
+    cancel_hint = (!is_pad && sym == :B) ? "Wait #{seconds_left}s to cancel" : "Press Esc or wait #{seconds_left}s to cancel"
     draw_text(0, 64, contents_width, line_height, cancel_hint, 1)
     show
   end
@@ -3004,19 +3227,20 @@ class Scene_Options < Scene_MenuBase
 
   def start_key_capture
     item = @options_window.current_item
-    return unless item && item[:type] == :bind
+    return unless item && (item[:type] == :bind || item[:type] == :pad_bind)
     @capture_action = item
+    @capture_is_pad = (item[:type] == :pad_bind)
     @capture_wait_release = true
     @capture_frames = 240 # 4 seconds at 60 FPS
     @options_window.deactivate
     TROptions::InputHook.capturing = true
     TROptions::InputHook.flush_latches
-    @capture_window.show_prompt(item[:label], item[:key], 4)
+    @capture_window.show_prompt(item[:label], item[:key], 4, @capture_is_pad)
   end
 
   def update_key_capture
     if @capture_wait_release
-      unless TROptions::InputHook.any_vk_down?
+      unless TROptions::InputHook.any_vk_down? || TROptions::InputHook.any_pad_down?
         @capture_wait_release = false
         TROptions::InputHook.flush_latches
       end
@@ -3030,7 +3254,22 @@ class Scene_Options < Scene_MenuBase
       return
     end
     secs = (@capture_frames + 59) / 60
-    @capture_window.show_prompt(@capture_action[:label], @capture_action[:key], [secs, 1].max) if @capture_frames % 30 == 0
+    @capture_window.show_prompt(@capture_action[:label], @capture_action[:key], [secs, 1].max, @capture_is_pad) if @capture_frames % 30 == 0
+
+    if @capture_is_pad
+      vk = TROptions::InputHook.newly_pressed_vk
+      if vk == 0x1B
+        Sound.play_cancel
+        finish_key_capture(nil)
+        return
+      end
+      pad_bit = TROptions::InputHook.newly_pressed_pad
+      return unless pad_bit
+      TROptions.rebind_pad(@capture_action[:key], pad_bit)
+      Sound.play_ok
+      finish_key_capture(pad_bit)
+      return
+    end
 
     vk = TROptions::InputHook.newly_pressed_vk
     return unless vk
@@ -3048,11 +3287,12 @@ class Scene_Options < Scene_MenuBase
 
   def finish_key_capture(_vk)
     @capture_action = nil
+    @capture_is_pad = false
     @capture_window.hide
-    # Wait briefly until captured key is released so it doesn't re-trigger menu
+    # Wait briefly until captured key/button is released so it doesn't re-trigger menu
     20.times do
       update_basic
-      break unless TROptions::InputHook.any_vk_down?
+      break unless TROptions::InputHook.any_vk_down? || TROptions::InputHook.any_pad_down?
     end
     TROptions::InputHook.capturing = false
     TROptions::InputHook.flush_latches
@@ -3067,6 +3307,7 @@ class Scene_Options < Scene_MenuBase
     return unless item
     if item[:key] == :reset_controls
       TROptions.set_preset(0)
+      TROptions.set_pad_preset(0)
       @options_window.refresh
       @options_window.activate
       @options_window.update_help

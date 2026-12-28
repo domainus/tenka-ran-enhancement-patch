@@ -15,7 +15,8 @@ Contains **no game assets**—only standalone source code, a zero-CRT GPU scaler
   - Live **Master**, **Music (BGM)**, **Ambience (BGS)**, **Fanfares (ME)**, and **Sound Effects (SE)** sliders (`0%–100%`), **Mute All Audio**, and **Mute When Unfocused**.
   - Imports existing `Game.ini` `[AudioVol]` settings on first run and bypasses `HZM_VXA::AudioVol`'s extra multiplier to prevent double-scaling.
 - **Controls**
-  - **Classic** and **WASD** presets plus individual keyboard rebinding (movement, Confirm, Cancel/Menu, Dash, Page Up, Page Down / Hide Window, Message Skip) with native gamepad passthrough.
+  - **Keyboard:** **Classic** and **WASD** presets plus individual key rebinding (movement, Confirm, Cancel/Menu, Dash, Page Up, Page Down / Hide Window, Message Skip).
+  - **Controller (XInput):** **Xbox (A=OK)** and **Nintendo (B=OK)** presets plus live per-action button rebinding (Confirm, Cancel/Menu, Dash, Page Up, Page Down / Hide Window, Message Skip, Options Menu, Fullscreen Toggle) with conflict swapping and `[Gamepad]` persistence in `Options.ini` (plus automatic fallback for non-XInput controllers).
 - **Gameplay**
   - **Always Dash**, **Text Speed** (Normal / Fast / Instant), **Message Skip Mode** (Hold / Toggle), **Battle Speed** (`0.75x`–`2.0x`, integrated with XP Style Battle), **Remember Battle Command**, and **Reset All Options**.
 - **English Text & Credits Fixes**
@@ -24,7 +25,7 @@ Contains **no game assets**—only standalone source code, a zero-CRT GPU scaler
 
 ## Installation (Drag & Drop)
 
-1. Download `TenkaRan-Enhancement-Patch-v0.2.0-DragAndDrop.zip` from the [latest release](https://github.com/domainus/tenka-ran-enhancement-patch/releases/latest).
+1. Download `TenkaRan-Enhancement-Patch-v0.2.1-DragAndDrop.zip` from the [latest release](https://github.com/domainus/tenka-ran-enhancement-patch/releases/latest).
 2. Extract all files directly into your Tenka Ran folder (beside `Game.exe`), overwriting `Game.ini` when prompted.
 3. Launch `Game.exe` normally — no Python or Proton launch options required (`tr_scaler.dll` proxies `System\RGSS301.dll` and loads `tr_options.rb` at startup without modifying `Data/Scripts.rvdata2`).
    - Open **Options** from the Title Screen, the in-game menu, or anytime via **F10**.

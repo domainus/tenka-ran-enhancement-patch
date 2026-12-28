@@ -659,6 +659,79 @@ __declspec(dllexport) int WINAPI tr_scaler_backend(void) {
     return g_active_backend;
 }
 
+/* =========================================================================
+ * XInput Gamepad Poller (loaded dynamically: xinput1_4 -> 1_3 -> 9_1_0)
+ * Returns 32-bit mask:
+ *   bit 31      : 1 if an XInput controller is connected
+ *   bits 0..15  : standard XInput wButtons (DPAD, Start, Back, L3, R3, LB, RB, A, B, X, Y)
+ *   bit 16      : LT (> 60)
+ *   bit 17      : RT (> 60)
+ *   bits 18..21 : Left Stick digital directions (UP, DOWN, LEFT, RIGHT)
+ * ========================================================================= */
+typedef struct {
+    WORD  wButtons;
+    BYTE  bLeftTrigger;
+    BYTE  bRightTrigger;
+    SHORT sThumbLX;
+    SHORT sThumbLY;
+    SHORT sThumbRX;
+    SHORT sThumbRY;
+} TR_XI_GAMEPAD;
+
+typedef struct {
+    DWORD         dwPacketNumber;
+    TR_XI_GAMEPAD Gamepad;
+} TR_XI_STATE;
+
+typedef DWORD (WINAPI *PFN_TR_XInputGetState)(DWORD, TR_XI_STATE *);
+
+static PFN_TR_XInputGetState g_xi_get = NULL;
+static BOOL  g_xi_checked = FALSE;
+static int   g_xi_slot = -1;
+static DWORD g_xi_rescan_tick = 0;
+
+__declspec(dllexport) unsigned int WINAPI tr_gamepad_poll(void) {
+    if (!g_xi_checked) {
+        g_xi_checked = TRUE;
+        HMODULE hm = LoadLibraryA("xinput1_4.dll");
+        if (!hm) hm = LoadLibraryA("xinput1_3.dll");
+        if (!hm) hm = LoadLibraryA("xinput9_1_0.dll");
+        if (hm) g_xi_get = (PFN_TR_XInputGetState)(void *)GetProcAddress(hm, "XInputGetState");
+    }
+    if (!g_xi_get) return 0u;
+
+    TR_XI_STATE st;
+    BOOL ok = FALSE;
+    if (g_xi_slot >= 0) {
+        if (g_xi_get((DWORD)g_xi_slot, &st) == 0u) ok = TRUE;
+        else g_xi_slot = -1;
+    }
+    if (!ok) {
+        DWORD now = GetTickCount();
+        if (g_xi_rescan_tick != 0u && (now - g_xi_rescan_tick) < 250u) return 0u;
+        g_xi_rescan_tick = now;
+        for (int i = 0; i < 4; i++) {
+            if (g_xi_get((DWORD)i, &st) == 0u) {
+                g_xi_slot = i;
+                ok = TRUE;
+                break;
+            }
+        }
+    }
+    if (!ok) return 0u;
+
+    unsigned int mask = 0x80000000u | (unsigned int)st.Gamepad.wButtons;
+    if (st.Gamepad.bLeftTrigger > 60)  mask |= 0x00010000u;
+    if (st.Gamepad.bRightTrigger > 60) mask |= 0x00020000u;
+    int lx = (int)st.Gamepad.sThumbLX;
+    int ly = (int)st.Gamepad.sThumbLY;
+    if (ly >  14000) mask |= 0x00040000u;
+    if (ly < -14000) mask |= 0x00080000u;
+    if (lx < -14000) mask |= 0x00100000u;
+    if (lx >  14000) mask |= 0x00200000u;
+    return mask;
+}
+
 static HINSTANCE g_hinst = NULL;
 
 /* =========================================================================
