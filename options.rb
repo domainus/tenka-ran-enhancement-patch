@@ -771,8 +771,15 @@ module TROptions
       fg = api("user32", "GetForegroundWindow", [], "L")
       return true unless fg
       cur = fg.call
-      return true if cur == 0
-      cur == h
+      return true if cur == 0 || cur == h
+      get_tid = api("user32", "GetWindowThreadProcessId", ["L", "p"], "L")
+      my_pid = get_current_pid
+      if get_tid && my_pid != 0
+        pid_buf = [0].pack("L")
+        get_tid.call(cur, pid_buf)
+        return true if pid_buf.unpack("L")[0] == my_pid
+      end
+      false
     rescue Exception
       true
     end
@@ -2222,8 +2229,15 @@ end
 module TROptions
   module SpeakerDelineation
     ESC_CONV_ALL  = /\e[A-Za-z]+\[[^\]]*\]|\e[.$|!><^\{\}\\]/
-    ESC_CONV_LEAD = /\A(?:\s|\e[A-Za-z]+\[[^\]]*\]|\e[.$|!><^\{\}\\])+/
-    ESC_CONV_TAIL = /(?:\s|\e[.$|!><^\{\}\\]|\e[Cc]\[\d+\])+\z/
+    ESC_CONV_LEAD = /\A(?:[\s\u3000]|\e[A-Za-z]+\[[^\]]*\]|\e[.$|!><^\{\}\\])+/
+    ESC_CONV_TAIL = /(?:[\s\u3000]|\e[.$|!><^\{\}\\]|\e[Cc]\[\d+\])+\z/
+    OPEN_QUOTES   = ["\"", "\u201c", "\u300c", "\u300e"]
+    CLOSE_QUOTES  = ["\"", "\u201d", "\u300d", "\u300f"]
+    PAIR_CLOSE    = { "\"" => "\"", "\u201c" => "\u201d", "\u300c" => "\u300d", "\u300e" => "\u300f" }
+
+    def self.strip_all(s)
+      s.gsub(/\A[\s\u3000]+|[\s\u3000]+\z/, "")
+    end
 
     def self.parse(conv_text)
       return nil unless conv_text.is_a?(String)
@@ -2234,25 +2248,48 @@ module TROptions
       lines.pop while !lines.empty? && lines.last.empty?
       return nil if lines.size < 2
 
-      e0 = lines[0].gsub(ESC_CONV_ALL, "").strip
-      e1 = lines[1].sub(ESC_CONV_LEAD, "").strip
-      return nil if e0.empty? || e1.empty?
+      e0 = strip_all(lines[0].gsub(ESC_CONV_ALL, ""))
+      return nil if e0.empty?
 
-      first = e1[0, 1]
-      kind = case first
-             when "\"", "\u201c", "\u300c", "\u300e" then :speech
-             when "(", "\uff08"                      then :thought
-             when "*"                                then :action
-             else nil
-             end
-      return nil unless kind
+      body_idx = 1
+      e1 = strip_all(lines[1].sub(ESC_CONV_LEAD, ""))
+      # Allow a single blank separator line between speaker and quoted dialogue (e.g. Ran\n\n\{"Mmmph?!")
+      if e1.empty? && lines.size >= 3
+        e2 = strip_all(lines[2].sub(ESC_CONV_LEAD, ""))
+        if !e2.empty? && OPEN_QUOTES.include?(e2[0, 1])
+          body_idx = 2
+          e1 = e2
+        end
+      end
+      return nil if e1.empty?
 
-      return nil if e0.length > 44 || e0.split.size > 7
-      return nil if e0 =~ /[.,;!]\z/
+      return nil if e0.length > 48 || e0.split.size > 8
+      return nil if e0 =~ /[.,;!:]\z/
       return nil if e0 =~ /\A["'\u201c(\u300c\u300e*]/ || e0.start_with?("...")
 
+      body = lines[body_idx..-1].join("\n")
+      body_clean = strip_all(body.sub(ESC_CONV_LEAD, "").sub(ESC_CONV_TAIL, ""))
+      first = e1[0, 1]
+      kind = nil
+      if OPEN_QUOTES.include?(first)
+        cq = PAIR_CLOSE[first]
+        close_idx = body_clean.index(cq, 1)
+        if close_idx && close_idx < body_clean.length - 1
+          after = strip_all(body_clean[(close_idx + 1)..-1])
+          # Reject narration/magazine blurbs with an inline quoted title; allow trailing *action*
+          return nil if !after.empty? && after !~ /\A\*[^*]+\*\z/
+        end
+        kind = :speech
+      elsif first == "(" || first == "\uff08"
+        kind = :thought
+      elsif first == "*"
+        kind = :action
+      elsif e0.split.size <= 2 && !body_clean.empty? && CLOSE_QUOTES.include?(body_clean[-1, 1])
+        kind = :speech
+      end
+      return nil unless kind
+
       leading_escapes = lines[0].scan(ESC_CONV_ALL).join
-      body = lines[1..-1].join("\n")
       body << "\n" if norm.end_with?("\n")
 
       {
@@ -2284,25 +2321,39 @@ module TROptions
       end
       return body if core.empty?
 
+      # Keep trailing stage action like ` *bows*` outside the speech quotes
+      stage = ""
+      if OPEN_QUOTES.include?(core[0, 1]) && core =~ /(\s+\*[^*\n]+\*)\z/
+        cand_stage = $1
+        before_stage = $`
+        if !before_stage.empty? && CLOSE_QUOTES.include?(before_stage[-1, 1])
+          stage = cand_stage
+          core = before_stage
+        end
+      end
+
       inner = core
       first_c = inner[0, 1]
       last_c  = inner[-1, 1]
-      if (first_c == "\"" && last_c == "\"") ||
-         (first_c == "\u201c" && last_c == "\u201d") ||
-         (first_c == "\u300c" && last_c == "\u300d") ||
-         (first_c == "\u300e" && last_c == "\u300f")
-        inner = inner[1...-1]
-      elsif first_c == "\"" || first_c == "\u201c" || first_c == "\u300c" || first_c == "\u300e"
-        inner = inner[1..-1]
+      if OPEN_QUOTES.include?(first_c)
+        if inner.length >= 2 && CLOSE_QUOTES.include?(last_c)
+          inner = inner[1...-1]
+        else
+          inner = inner[1..-1]
+        end
+      elsif CLOSE_QUOTES.include?(last_c)
+        unless last_c == "\u300f" && inner.include?("\u300e")
+          inner = inner[0...-1]
+        end
       end
 
       case quote_mode
       when 1 # Japanese (「...」)
-        "#{lead}\u300c#{inner}\u300d#{tail}"
+        "#{lead}\u300c#{inner}\u300d#{stage}#{tail}"
       when 2 # Off
-        "#{lead}#{inner}#{tail}"
+        "#{lead}#{inner}#{stage}#{tail}"
       else   # English ("...")
-        "#{lead}\"#{inner}\"#{tail}"
+        "#{lead}\"#{inner}\"#{stage}#{tail}"
       end
     rescue Exception
       body
@@ -2324,6 +2375,7 @@ class Window_SpeakerName < Window_Base
     @speaker_kind = :speech
     @active_speaker = false
     super(0, 0, 132, 40)
+    @tr_fixed_opacity = true
     self.z = message_window.z + 2
     self.openness = 0
     self.visible = false
@@ -2401,6 +2453,8 @@ class Window_SpeakerName < Window_Base
       self.y = @message_window.y + @message_window.height - 4
     end
     self.z = @message_window.z + 2
+    bg = $game_message ? $game_message.background : 0
+    self.back_opacity = (bg == 0) ? TROptions.window_back_opacity : 0
     self.openness = @message_window.openness
     self.visible = @message_window.visible && @message_window.openness > 0
   end
@@ -2528,7 +2582,11 @@ class Window_Message < Window_Base
 
   def input_pause
     self.pause = true
-    wait(10)
+    wait_frames = (Input.trigger?(:C) || Input.trigger?(:B)) ? 3 : 1
+    wait_frames.times do
+      break if TROptions.message_skip_active?
+      Fiber.yield
+    end
     Fiber.yield until Input.trigger?(:B) || Input.trigger?(:C) || TROptions.message_skip_active?
     Input.update
     self.pause = false
@@ -2539,6 +2597,29 @@ class Window_Message < Window_Base
     TROptions.skip_toggled = false
     tr_orig_close_and_wait
     @tr_name_window.clear_speaker if @tr_name_window && !@tr_name_window.disposed?
+  end
+end
+
+if defined?(Window_MessageGal)
+  class Window_MessageGal < Window_Message
+    def input_pause
+      self.pause = true
+      wait_frames = (Input.trigger?(:C) || Input.trigger?(:B)) ? 3 : 1
+      wait_frames.times do
+        break if TROptions.message_skip_active? || (respond_to?(:skip_enabled?) && skip_enabled? && defined?(Saba::Gal::SKIP_BUTTON) && Input.press?(Saba::Gal::SKIP_BUTTON))
+        Fiber.yield
+      end
+      Fiber.yield until Input.trigger?(:B) || Input.trigger?(:C) || TROptions.message_skip_active? ||
+                        (respond_to?(:skip_enabled?) && skip_enabled? && defined?(Saba::Gal::SKIP_BUTTON) && Input.press?(Saba::Gal::SKIP_BUTTON))
+      if self.visible == false
+        self.visible = true
+        Input.update
+        input_pause
+        return
+      end
+      Input.update
+      self.pause = false
+    end
   end
 end
 

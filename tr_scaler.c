@@ -687,7 +687,7 @@ typedef DWORD (WINAPI *PFN_TR_XInputGetState)(DWORD, TR_XI_STATE *);
 
 static PFN_TR_XInputGetState g_xi_get = NULL;
 static BOOL  g_xi_checked = FALSE;
-static int   g_xi_slot = -1;
+static unsigned int g_xi_slots_mask = 0u;
 static DWORD g_xi_rescan_tick = 0;
 
 __declspec(dllexport) unsigned int WINAPI tr_gamepad_poll(void) {
@@ -700,35 +700,30 @@ __declspec(dllexport) unsigned int WINAPI tr_gamepad_poll(void) {
     }
     if (!g_xi_get) return 0u;
 
-    TR_XI_STATE st;
-    BOOL ok = FALSE;
-    if (g_xi_slot >= 0) {
-        if (g_xi_get((DWORD)g_xi_slot, &st) == 0u) ok = TRUE;
-        else g_xi_slot = -1;
-    }
-    if (!ok) {
-        DWORD now = GetTickCount();
-        if (g_xi_rescan_tick != 0u && (now - g_xi_rescan_tick) < 250u) return 0u;
-        g_xi_rescan_tick = now;
-        for (int i = 0; i < 4; i++) {
-            if (g_xi_get((DWORD)i, &st) == 0u) {
-                g_xi_slot = i;
-                ok = TRUE;
-                break;
-            }
+    DWORD now = GetTickCount();
+    BOOL rescan = (g_xi_rescan_tick == 0u || (now - g_xi_rescan_tick) >= 250u);
+    if (rescan) g_xi_rescan_tick = now;
+
+    unsigned int mask = 0u;
+    for (int i = 0; i < 4; i++) {
+        unsigned int bit = (1u << i);
+        if (!rescan && (g_xi_slots_mask & bit) == 0u) continue;
+        TR_XI_STATE st;
+        if (g_xi_get((DWORD)i, &st) == 0u) {
+            g_xi_slots_mask |= bit;
+            mask |= 0x80000000u | (unsigned int)st.Gamepad.wButtons;
+            if (st.Gamepad.bLeftTrigger > 60)  mask |= 0x00010000u;
+            if (st.Gamepad.bRightTrigger > 60) mask |= 0x00020000u;
+            int lx = (int)st.Gamepad.sThumbLX;
+            int ly = (int)st.Gamepad.sThumbLY;
+            if (ly >  14000) mask |= 0x00040000u;
+            if (ly < -14000) mask |= 0x00080000u;
+            if (lx < -14000) mask |= 0x00100000u;
+            if (lx >  14000) mask |= 0x00200000u;
+        } else {
+            g_xi_slots_mask &= ~bit;
         }
     }
-    if (!ok) return 0u;
-
-    unsigned int mask = 0x80000000u | (unsigned int)st.Gamepad.wButtons;
-    if (st.Gamepad.bLeftTrigger > 60)  mask |= 0x00010000u;
-    if (st.Gamepad.bRightTrigger > 60) mask |= 0x00020000u;
-    int lx = (int)st.Gamepad.sThumbLX;
-    int ly = (int)st.Gamepad.sThumbLY;
-    if (ly >  14000) mask |= 0x00040000u;
-    if (ly < -14000) mask |= 0x00080000u;
-    if (lx < -14000) mask |= 0x00100000u;
-    if (lx >  14000) mask |= 0x00200000u;
     return mask;
 }
 
