@@ -328,6 +328,7 @@ module TROptions
       elsif index == 1
         apply_preset_in_memory(PRESET_WASD)
       end
+      TROptions::InputHook.suppress_held_triggers if defined?(TROptions::InputHook)
       save
     end
 
@@ -386,6 +387,7 @@ module TROptions
       elsif index == 1
         apply_pad_preset_in_memory(PAD_PRESET_NINTENDO)
       end
+      TROptions::InputHook.suppress_held_triggers if defined?(TROptions::InputHook)
       save
     end
 
@@ -534,6 +536,7 @@ module TROptions
 
     def reset_all
       reset_defaults_in_memory
+      TROptions::InputHook.suppress_held_triggers if defined?(TROptions::InputHook)
       apply_all(true)
       save
     end
@@ -1122,6 +1125,19 @@ module TROptions
       @gpu_hide_fn = Win32.api("tr_scaler.dll", "tr_scaler_hide", [], "v")
     end
 
+    def self.gpu_shutdown_fn
+      return @gpu_shutdown_fn if defined?(@gpu_shutdown_fn)
+      @gpu_shutdown_fn = Win32.api("tr_scaler.dll", "tr_scaler_shutdown", [], "v")
+    end
+
+    def self.shutdown
+      fn = gpu_shutdown_fn
+      fn.call if fn
+      @gpu_active = false
+    rescue Exception
+      nil
+    end
+
     def self.active?
       !!(@child_visible || @gpu_active)
     end
@@ -1216,79 +1232,11 @@ module TROptions
         return
       end
 
-      # Fast GPU-accelerated path via tr_scaler.dll (D3D9/DXVK -> OpenGL -> GDI fallback)
-      gpu_fn = gpu_present_fn
-      if gpu_fn
-        keep_i = (TROptions[:aspect_mode] == 0) ? 1 : 0
-        smooth_i = (TROptions[:scale_filter] == 0) ? 1 : 0
-        if Graphics.brightness <= 0
-          fade_overlay(0) unless @in_explicit_fade
-          if gpu_fn.call(h, 0, sw, sh, cw, ch, keep_i, smooth_i) > 0
-            @gpu_active = true
-            return
-          end
-        else
-          unless @in_explicit_fade
-            if Graphics.brightness < 255
-              fade_overlay(255 - Graphics.brightness)
-            elsif @fade_spr && !@fade_spr.disposed? && @fade_spr.visible
-              fade_overlay(0)
-            end
-          end
-          bmp = Graphics.snap_to_bitmap
-          if bmp
-            gpu_ok = false
-            begin
-              addr = bitmap_pixels_addr(bmp)
-              if addr != 0 && gpu_fn.call(h, addr, sw, sh, cw, ch, keep_i, smooth_i) > 0
-                @gpu_active = true
-                gpu_ok = true
-              end
-            ensure
-              bmp.dispose
-            end
-            return if gpu_ok
-          end
-        end
-        @gpu_active = false
-      end
-
-      child = ensure_child(h)
-      return if !child || child == 0
-
-      move_w = Win32.api("user32", "MoveWindow", ["L", "i", "i", "i", "i", "L"], "L")
-      show_w = Win32.api("user32", "ShowWindow", ["L", "i"], "L")
-      if @child_w != cw || @child_h != ch
-        move_w.call(child, 0, 0, cw, ch, 0) if move_w
-        @child_w = cw
-        @child_h = ch
-        @bars_dirty = true
-      end
-      if !@child_visible && show_w
-        show_w.call(child, SW_SHOWNOACTIVATE)
-        @child_visible = true
-        @bars_dirty = true
-      end
-
-      get_dc = Win32.api("user32", "GetDC", ["L"], "L")
-      rel_dc = Win32.api("user32", "ReleaseDC", ["L", "L"], "i")
-      patblt = Win32.api("gdi32",  "PatBlt", ["L", "i", "i", "i", "i", "L"], "L")
-      ssbm   = Win32.api("gdi32",  "SetStretchBltMode", ["L", "i"], "i")
-      sbo    = Win32.api("gdi32",  "SetBrushOrgEx", ["L", "i", "i", "L"], "L")
-      sdib   = Win32.api("gdi32",  "StretchDIBits", ["L", "i", "i", "i", "i", "i", "i", "i", "i", "L", "p", "L", "L"], "i")
-      return unless get_dc && rel_dc && sdib
-
-      hdc = get_dc.call(child)
-      return if hdc == 0
-      begin
-        if Graphics.brightness <= 0
-          fade_overlay(0) unless @in_explicit_fade
-          patblt.call(hdc, 0, 0, cw, ch, BLACKNESS) if patblt
-          return
-        end
-
-        # Mirror manual Graphics.brightness fades (e.g. Scene_Map#fadeout/fadein)
-        # since Graphics.snap_to_bitmap does not bake Graphics.brightness.
+      # Mirror manual Graphics.brightness fades (e.g. Scene_Map#fadeout/fadein)
+      # since Graphics.snap_to_bitmap does not bake Graphics.brightness.
+      if Graphics.brightness <= 0
+        fade_overlay(0) unless @in_explicit_fade
+      else
         unless @in_explicit_fade
           if Graphics.brightness < 255
             fade_overlay(255 - Graphics.brightness)
@@ -1296,13 +1244,95 @@ module TROptions
             fade_overlay(0)
           end
         end
+      end
 
-        bmp = Graphics.snap_to_bitmap
-        return unless bmp
+      # Fast GPU-accelerated path via tr_scaler.dll (D3D9/DXVK -> OpenGL -> GDI fallback)
+      gpu_fn = @gpu_failed ? nil : gpu_present_fn
+      keep_i = (TROptions[:aspect_mode] == 0) ? 1 : 0
+      smooth_i = (TROptions[:scale_filter] == 0) ? 1 : 0
+
+      if Graphics.brightness <= 0
+        if gpu_fn
+          if gpu_fn.call(h, 0, sw, sh, cw, ch, keep_i, smooth_i) > 0
+            @gpu_active = true
+            return
+          end
+          @gpu_failed = true
+          @gpu_active = false
+        end
+        child = ensure_child(h)
+        return if !child || child == 0
+        move_w = Win32.api("user32", "MoveWindow", ["L", "i", "i", "i", "i", "L"], "L")
+        show_w = Win32.api("user32", "ShowWindow", ["L", "i"], "L")
+        if @child_w != cw || @child_h != ch
+          move_w.call(child, 0, 0, cw, ch, 0) if move_w
+          @child_w = cw
+          @child_h = ch
+          @bars_dirty = true
+        end
+        if !@child_visible && show_w
+          show_w.call(child, SW_SHOWNOACTIVATE)
+          @child_visible = true
+          @bars_dirty = true
+        end
+        get_dc = Win32.api("user32", "GetDC", ["L"], "L")
+        rel_dc = Win32.api("user32", "ReleaseDC", ["L", "L"], "i")
+        patblt = Win32.api("gdi32",  "PatBlt", ["L", "i", "i", "i", "i", "L"], "L")
+        return unless get_dc && rel_dc
+        hdc = get_dc.call(child)
+        return if hdc == 0
         begin
-          addr = bitmap_pixels_addr(bmp)
-          return if addr == 0
+          patblt.call(hdc, 0, 0, cw, ch, BLACKNESS) if patblt
+        ensure
+          rel_dc.call(child, hdc)
+        end
+        return
+      end
 
+      # Capture frame once and share across GPU path and GDI fallback
+      bmp = Graphics.snap_to_bitmap
+      return unless bmp
+      begin
+        addr = bitmap_pixels_addr(bmp)
+        return if addr == 0
+
+        if gpu_fn
+          if gpu_fn.call(h, addr, sw, sh, cw, ch, keep_i, smooth_i) > 0
+            @gpu_active = true
+            return
+          end
+          @gpu_failed = true
+          @gpu_active = false
+        end
+
+        child = ensure_child(h)
+        return if !child || child == 0
+
+        move_w = Win32.api("user32", "MoveWindow", ["L", "i", "i", "i", "i", "L"], "L")
+        show_w = Win32.api("user32", "ShowWindow", ["L", "i"], "L")
+        if @child_w != cw || @child_h != ch
+          move_w.call(child, 0, 0, cw, ch, 0) if move_w
+          @child_w = cw
+          @child_h = ch
+          @bars_dirty = true
+        end
+        if !@child_visible && show_w
+          show_w.call(child, SW_SHOWNOACTIVATE)
+          @child_visible = true
+          @bars_dirty = true
+        end
+
+        get_dc = Win32.api("user32", "GetDC", ["L"], "L")
+        rel_dc = Win32.api("user32", "ReleaseDC", ["L", "L"], "i")
+        patblt = Win32.api("gdi32",  "PatBlt", ["L", "i", "i", "i", "i", "L"], "L")
+        ssbm   = Win32.api("gdi32",  "SetStretchBltMode", ["L", "i"], "i")
+        sbo    = Win32.api("gdi32",  "SetBrushOrgEx", ["L", "i", "i", "L"], "L")
+        sdib   = Win32.api("gdi32",  "StretchDIBits", ["L", "i", "i", "i", "i", "i", "i", "i", "i", "L", "p", "L", "L"], "i")
+        return unless get_dc && rel_dc && sdib
+
+        hdc = get_dc.call(child)
+        return if hdc == 0
+        begin
           keep_aspect = (TROptions[:aspect_mode] == 0)
           if keep_aspect
             if cw * sh <= ch * sw
@@ -1594,17 +1624,25 @@ module TROptions
         @vk_prev = {}
         @vk_tapped = {}
         @vk_guard = {}
-        @pad_raw = 0
-        @pad_mask = 0
-        @pad_prev = 0
-        @pad_connected = false
+        @pad_raw = Win32.gamepad_poll
+        @pad_connected = (@pad_raw & PAD_CONNECTED) != 0
+        @pad_mask = @pad_connected ? (@pad_raw & 0x003FFFFF) : 0
+        @pad_prev = @pad_mask
         @skip_latch_once = true
         @was_focused = true
-        # Flush any stale GetAsyncKeyState latch bits at startup
+        # Flush any stale GetAsyncKeyState latch bits and seed currently held keys at startup
         BINDABLE_VKS.each do |vk|
-          Win32.key_state(vk)
+          st = Win32.key_state(vk)
+          down = (st & 0x8000) != 0
+          @vk_down[vk] = down
+          @vk_prev[vk] = down
           @vk_guard[vk] = 0
         end
+      end
+
+      def pad_connected?
+        init
+        !!@pad_connected
       end
 
       def flush_latches
@@ -1619,21 +1657,55 @@ module TROptions
         end
       end
 
+      def reset_for_scene_run
+        init
+        @capturing = false
+        @skip_latch_once = true
+        @dir_order.clear
+        @pad_raw = Win32.gamepad_poll
+        @pad_connected = (@pad_raw & PAD_CONNECTED) != 0
+        @pad_mask = @pad_connected ? (@pad_raw & 0x003FFFFF) : 0
+        @pad_prev = @pad_mask
+        BINDABLE_VKS.each do |vk|
+          st = Win32.key_state(vk)
+          down = (st & 0x8000) != 0
+          @vk_down[vk] = down
+          @vk_prev[vk] = down
+          @vk_tapped[vk] = false
+          @vk_guard[vk] = 0
+        end
+        MANAGED_SYMS.each do |s|
+          @hold[s] = 0
+          @gp_active[s] = false
+          @orig_prev[s] = false
+        end
+        suppress_held_triggers
+      end
+
       def suppress_held_triggers
         init
+        @pad_prev = @pad_mask
+        BINDABLE_VKS.each { |vk| @vk_prev[vk] = @vk_down[vk] ? true : false }
         MANAGED_SYMS.each do |sym|
           kb_vks = TROptions.bindings[sym]
           kb_held = kb_vks && kb_vks.any? { |vk| @vk_down[vk] }
           pad_held = false
           if @pad_connected
             if PAD_DIR_BITS[sym]
-              pad_held = (@pad_raw & PAD_DIR_BITS[sym]) != 0
+              pad_held = (@pad_mask & PAD_DIR_BITS[sym]) != 0
             elsif (pb = TROptions.pad_bindings[sym]) && pb != 0
-              pad_held = (@pad_raw & pb) != 0
+              pad_held = (@pad_mask & pb) != 0
             end
           end
           if kb_held || pad_held
             @hold[sym] = 2 if (@hold[sym] || 0) < 2
+          end
+        end
+        DIRS.each do |d|
+          if (@hold[d] || 0) > 0
+            @dir_order << d unless @dir_order.include?(d)
+          else
+            @dir_order.delete(d)
           end
         end
       end
@@ -1668,7 +1740,7 @@ module TROptions
         @pad_prev = @pad_mask
         @pad_raw = focused ? Win32.gamepad_poll : 0
         @pad_connected = (@pad_raw & PAD_CONNECTED) != 0
-        @pad_mask = @pad_connected ? (@pad_raw & 0x0003FFFF) : 0
+        @pad_mask = @pad_connected ? (@pad_raw & 0x003FFFFF) : 0
 
         if @capturing
           MANAGED_SYMS.each do |s|
@@ -1689,9 +1761,9 @@ module TROptions
             pad_held = false
             if @pad_connected
               if PAD_DIR_BITS[sym]
-                pad_held = (@pad_raw & PAD_DIR_BITS[sym]) != 0
+                pad_held = (@pad_mask & PAD_DIR_BITS[sym]) != 0
               elsif (pb = TROptions.pad_bindings[sym]) && pb != 0
-                pad_held = (@pad_raw & pb) != 0
+                pad_held = (@pad_mask & pb) != 0
               end
             end
             if kb_held || pad_held
@@ -1702,6 +1774,13 @@ module TROptions
             if sym != :SKIP
               @orig_prev[sym] = Input.tr_orig_press?(sym)
               @gp_active[sym] = false
+            end
+          end
+          DIRS.each do |d|
+            if @hold[d] > 0
+              @dir_order << d unless @dir_order.include?(d)
+            else
+              @dir_order.delete(d)
             end
           end
           return
@@ -1733,9 +1812,9 @@ module TROptions
             @orig_prev[sym] = Input.tr_orig_press?(sym) if sym != :SKIP
             @gp_active[sym] = false
             if PAD_DIR_BITS[sym]
-              gp_down = (@pad_raw & PAD_DIR_BITS[sym]) != 0
+              gp_down = (@pad_mask & PAD_DIR_BITS[sym]) != 0
             elsif (pb = TROptions.pad_bindings[sym]) && pb != 0
-              gp_down = (@pad_raw & pb) != 0
+              gp_down = (@pad_mask & pb) != 0
             end
           elsif sym != :SKIP
             # Fallback for non-XInput DirectInput gamepads
@@ -2297,6 +2376,7 @@ module TROptions
         :kind => kind,
         :leading_escapes => leading_escapes,
         :line0 => lines[0],
+        :sep => (body_idx == 2 ? "\n\n" : "\n"),
         :body => body
       }
     rescue Exception
@@ -2335,26 +2415,31 @@ module TROptions
       inner = core
       first_c = inner[0, 1]
       last_c  = inner[-1, 1]
-      if OPEN_QUOTES.include?(first_c)
-        if inner.length >= 2 && CLOSE_QUOTES.include?(last_c)
-          inner = inner[1...-1]
-        else
-          inner = inner[1..-1]
-        end
-      elsif CLOSE_QUOTES.include?(last_c)
-        unless last_c == "\u300f" && inner.include?("\u300e")
-          inner = inner[0...-1]
-        end
+      has_open  = OPEN_QUOTES.include?(first_c)
+      has_close = CLOSE_QUOTES.include?(last_c) && !(last_c == "\u300f" && inner.include?("\u300e") && first_c != "\u300e")
+
+      if has_open && has_close && inner.length >= 2
+        mid = inner[1...-1]
+        cq = PAIR_CLOSE[first_c]
+        return body if cq && mid.include?(cq)
+        inner = mid
+      elsif has_open
+        inner = inner[1..-1]
+      elsif has_close
+        inner = inner[0...-1]
       end
 
-      case quote_mode
-      when 1 # Japanese (「...」)
-        "#{lead}\u300c#{inner}\u300d#{stage}#{tail}"
-      when 2 # Off
-        "#{lead}#{inner}#{stage}#{tail}"
-      else   # English ("...")
-        "#{lead}\"#{inner}\"#{stage}#{tail}"
+      oq, cq = case quote_mode
+               when 1 then ["\u300c", "\u300d"]
+               when 2 then ["", ""]
+               else        ["\"", "\""]
+               end
+      if has_open && !has_close
+        cq = ""
+      elsif has_close && !has_open
+        oq = ""
       end
+      "#{lead}#{oq}#{inner}#{cq}#{stage}#{tail}"
     rescue Exception
       body
     end
@@ -2374,8 +2459,10 @@ class Window_SpeakerName < Window_Base
     @speaker_name = ""
     @speaker_kind = :speech
     @active_speaker = false
+    @font_ver = TROptions.font_version
     super(0, 0, 132, 40)
     @tr_fixed_opacity = true
+    self.viewport = message_window.viewport if message_window.respond_to?(:viewport)
     self.z = message_window.z + 2
     self.openness = 0
     self.visible = false
@@ -2396,6 +2483,7 @@ class Window_SpeakerName < Window_Base
     @speaker_name = name.to_s
     @speaker_kind = kind
     @active_speaker = !@speaker_name.empty?
+    @font_ver = TROptions.font_version
     return clear_speaker unless @active_speaker
 
     bg = $game_message ? $game_message.background : 0
@@ -2430,7 +2518,6 @@ class Window_SpeakerName < Window_Base
       contents.fill_rect(4, contents_height - 2, contents_width - 8, 2, rule_col)
     end
     contents.font.bold = true
-    contents.font.outline = true
     contents.font.color = case @speaker_kind
                           when :thought then THOUGHT_COLOR
                           when :action  then ACTION_COLOR
@@ -2444,6 +2531,10 @@ class Window_SpeakerName < Window_Base
     gal_active = defined?(Window_MessageGal) && @message_window.is_a?(Window_MessageGal)
     unless @active_speaker && TROptions[:speaker_style] == 0 && !gal_active
       self.visible = false
+      return
+    end
+    if @font_ver != TROptions.font_version
+      set_speaker(@speaker_name, @speaker_kind)
       return
     end
     self.x = @message_window.x + 8
@@ -2489,7 +2580,6 @@ class Window_Message < Window_Base
   alias tr_spk_orig_update update
   def update
     if TROptions.message_skip_active?
-      @pause_skip = true
       @show_fast = true
     end
     tr_spk_orig_update
@@ -2538,7 +2628,7 @@ class Window_Message < Window_Base
       "#{info[:leading_escapes]}#{col}#{info[:name]}\eC[0]\n#{quoted_body}"
     else
       @tr_name_window.clear_speaker if @tr_name_window && !@tr_name_window.disposed?
-      "#{info[:line0]}\n#{quoted_body}"
+      "#{info[:line0]}#{info[:sep] || "\n"}#{quoted_body}"
     end
   end
 
@@ -3183,7 +3273,11 @@ class Window_KeyCapture < Window_Base
     change_color(system_color)
     draw_text(0, 0, contents_width, line_height, "Rebind: #{label}", 1)
     change_color(normal_color)
-    prompt = is_pad ? "Press any controller button..." : "Press any new key..."
+    prompt = if is_pad
+               TROptions::InputHook.pad_connected? ? "Press any controller button..." : "No XInput controller detected..."
+             else
+               "Press any new key..."
+             end
     draw_text(0, 32, contents_width, line_height, prompt, 1)
     change_color(text_color(8))
     cancel_hint = (!is_pad && sym == :B) ? "Wait #{seconds_left}s to cancel" : "Press Esc or wait #{seconds_left}s to cancel"
@@ -3312,6 +3406,7 @@ class Scene_Options < Scene_MenuBase
     @capture_action = item
     @capture_is_pad = (item[:type] == :pad_bind)
     @capture_wait_release = true
+    @capture_wait_frames = 45 # Cap wait-release at 0.75s so drifting triggers never soft-lock
     @capture_frames = 240 # 4 seconds at 60 FPS
     @options_window.deactivate
     TROptions::InputHook.capturing = true
@@ -3321,7 +3416,14 @@ class Scene_Options < Scene_MenuBase
 
   def update_key_capture
     if @capture_wait_release
-      unless TROptions::InputHook.any_vk_down? || TROptions::InputHook.any_pad_down?
+      vk = TROptions::InputHook.newly_pressed_vk
+      if vk == 0x1B && (@capture_is_pad || @capture_action[:key] != :B)
+        Sound.play_cancel
+        finish_key_capture(nil)
+        return
+      end
+      @capture_wait_frames -= 1
+      if !(TROptions::InputHook.any_vk_down? || TROptions::InputHook.any_pad_down?) || @capture_wait_frames <= 0
         @capture_wait_release = false
         TROptions::InputHook.flush_latches
       end
@@ -3429,8 +3531,7 @@ module SceneManager
     def run
       TROptions.init
       TROptions::EnglishFixes.apply if defined?(TROptions::EnglishFixes)
-      TROptions::InputHook.capturing = false
-      TROptions::InputHook.flush_latches
+      TROptions::InputHook.reset_for_scene_run
       TROptions.skip_toggled = false
       TROptions::AudioHook.last_bgm = nil
       TROptions::AudioHook.last_bgs = nil
@@ -3445,3 +3546,4 @@ module SceneManager
 end
 
 TROptions.init
+at_exit { TROptions::Scaler.shutdown rescue nil }

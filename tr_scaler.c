@@ -540,7 +540,14 @@ static BOOL gl_present(HWND hwnd, const void *pixels, int sw, int sh,
     if (!g_gl_rc) {
         if (!gl_init(hwnd)) return FALSE;
     }
-    if (!p_wglMakeCurrent(g_gl_dc, g_gl_rc)) return FALSE;
+    if (!p_wglMakeCurrent(g_gl_dc, g_gl_rc)) {
+        gl_shutdown();
+        if (!gl_init(hwnd) || !p_wglMakeCurrent(g_gl_dc, g_gl_rc)) {
+            gl_shutdown();
+            g_gl_unavailable = TRUE;
+            return FALSE;
+        }
+    }
 
     p_glViewport(0, 0, cw, ch);
     p_glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
@@ -605,6 +612,14 @@ __declspec(dllexport) int WINAPI tr_scaler_present(
     int keep_aspect, int smooth)
 {
     if (!parent || cw <= 0 || ch <= 0 || sw <= 0 || sh <= 0) return 0;
+    if (g_d3d_unavailable && g_gl_unavailable) {
+        if (g_child && g_child_visible && IsWindow(g_child)) {
+            ShowWindow(g_child, SW_HIDE);
+            g_child_visible = FALSE;
+        }
+        g_active_backend = 0;
+        return 0;
+    }
     HWND child = ensure_child(parent, cw, ch);
     if (!child) return 0;
 
@@ -615,10 +630,12 @@ __declspec(dllexport) int WINAPI tr_scaler_present(
         }
         /* D3D9 failed on this child HWND; recreate a fresh HWND before trying OpenGL */
         d3d_shutdown();
+        g_active_backend = 0;
         if (g_child && IsWindow(g_child)) DestroyWindow(g_child);
         g_child = NULL;
         g_child_visible = FALSE;
         g_child_w = g_child_h = 0;
+        if (g_gl_unavailable) return 0;
         child = ensure_child(parent, cw, ch);
         if (!child) return 0;
     }
@@ -775,29 +792,40 @@ static FARPROC p_RGSSSetStringACP    = NULL;
 static FARPROC p_RGSSSetStringUTF16  = NULL;
 static FARPROC p_RGSSSetStringUTF8   = NULL;
 
-static HMODULE ensure_rgss3(void) {
+static HMODULE __cdecl ensure_rgss3(void) __attribute__((noinline, used));
+static HMODULE __cdecl ensure_rgss3(void) {
     if (g_rgss3) return g_rgss3;
     if (g_hinst) {
-        char path[MAX_PATH + 32];
-        DWORD n = GetModuleFileNameA(g_hinst, path, MAX_PATH);
+        wchar_t path[MAX_PATH + 32];
+        DWORD n = GetModuleFileNameW(g_hinst, path, MAX_PATH);
         if (n > 0 && n < MAX_PATH) {
             int slash = -1;
             for (DWORD i = 0; i < n; i++) {
-                if (path[i] == '\\' || path[i] == '/') slash = (int)i;
+                if (path[i] == L'\\' || path[i] == L'/') slash = (int)i;
             }
             if (slash >= 0) {
-                const char *sub = "System\\RGSS301.dll";
+                const wchar_t *sub = L"System\\RGSS301.dll";
                 int k = slash + 1;
-                for (int j = 0; sub[j] && k < (int)sizeof(path) - 1; j++) {
+                for (int j = 0; sub[j] && k < (int)(sizeof(path) / sizeof(path[0])) - 1; j++) {
                     path[k++] = sub[j];
                 }
-                path[k] = '\0';
-                g_rgss3 = LoadLibraryA(path);
+                path[k] = L'\0';
+                HMODULE h = LoadLibraryW(path);
+                if (h == g_hinst) { FreeLibrary(h); h = NULL; }
+                g_rgss3 = h;
             }
         }
     }
-    if (!g_rgss3) g_rgss3 = LoadLibraryA("System\\RGSS301.dll");
-    if (!g_rgss3) g_rgss3 = LoadLibraryA("RGSS301.dll");
+    if (!g_rgss3) {
+        HMODULE h = LoadLibraryW(L"System\\RGSS301.dll");
+        if (h == g_hinst) { FreeLibrary(h); h = NULL; }
+        g_rgss3 = h;
+    }
+    if (!g_rgss3) {
+        HMODULE h = LoadLibraryW(L"RGSS301.dll");
+        if (h == g_hinst) { FreeLibrary(h); h = NULL; }
+        g_rgss3 = h;
+    }
     if (!g_rgss3) return NULL;
 
     p_RGSSSetupRTP        = (PFN_RGSSSetupRTP)(void *)GetProcAddress(g_rgss3, "RGSSSetupRTP");
@@ -900,7 +928,21 @@ __declspec(dllexport) void __cdecl RGSSFinalize(void) {
 
 #define DEFINE_RGSS_FWD(name) \
     __declspec(dllexport) __attribute__((naked)) void __cdecl name(void) { \
-        __asm__ __volatile__("jmp *%0" : : "m"(p_##name)); \
+        __asm__ __volatile__( \
+            "movl %0, %%eax\n\t" \
+            "testl %%eax, %%eax\n\t" \
+            "jnz 1f\n\t" \
+            "call %P1\n\t" \
+            "movl %0, %%eax\n\t" \
+            "testl %%eax, %%eax\n\t" \
+            "jz 2f\n\t" \
+            "1:\n\t" \
+            "jmp *%%eax\n\t" \
+            "2:\n\t" \
+            "xorl %%eax, %%eax\n\t" \
+            "ret\n\t" \
+            : : "m"(p_##name), "i"(ensure_rgss3) \
+        ); \
     }
 
 DEFINE_RGSS_FWD(RGSSAddRTPPath)
@@ -926,10 +968,9 @@ DEFINE_RGSS_FWD(RGSSSetStringUTF16)
 DEFINE_RGSS_FWD(RGSSSetStringUTF8)
 
 BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
-    (void)reserved;
     if (reason == DLL_PROCESS_ATTACH) {
         g_hinst = hinst;
-    } else if (reason == DLL_PROCESS_DETACH) {
+    } else if (reason == DLL_PROCESS_DETACH && reserved == NULL) {
         shutdown_backends();
     }
     return TRUE;
