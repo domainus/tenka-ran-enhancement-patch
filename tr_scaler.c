@@ -17,6 +17,16 @@
 #include <GL/gl.h>
 #include <stdint.h>
 
+/* Keep transparency and dark colors. Only neutral near-blacks turn black. */
+__declspec(dllexport) void WINAPI tr_oled(uint32_t *pixels, unsigned count) {
+    if (!pixels) return;
+    for (unsigned i = 0; i < count; ++i) {
+        uint32_t px = pixels[i];
+        if ((px & 255u) <= 12 && ((px >> 8) & 255u) <= 12 && ((px >> 16) & 255u) <= 12)
+            pixels[i] = px & 0xff000000u;
+    }
+}
+
 #ifndef GL_BGRA_EXT
 #define GL_BGRA_EXT 0x80E1
 #endif

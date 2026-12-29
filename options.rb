@@ -213,7 +213,7 @@ module TROptions
     :brightness        => 0,     # -40..+40 step 10
     :window_opacity    => 75,    # 50..100 step 5 (75% = 192)
     :window_theme      => 0,     # index in WINDOW_THEMES
-    :oled_mode         => false, # True #000000 pure-black window backgrounds for OLED displays
+    :oled_mode         => false, # True black for near-black scenery
     :font_style        => 0,     # index in FONT_STYLES
     :speaker_style     => 0,     # 0=Name Box, 1=Header + Rule, 2=Default
     :dialogue_quotes   => 0,     # 0=English ("..."), 1=Japanese (「...」), 2=Off
@@ -422,16 +422,10 @@ module TROptions
     end
 
     def window_back_opacity
-      return 255 if @data[:oled_mode]
       clamp((@data[:window_opacity].to_i * 255 / 100.0).round, 0, 255)
     end
 
     def window_tone_override
-      if @data[:oled_mode]
-        @cached_tone ||= Tone.new
-        @cached_tone.set(-255, -255, -255, 0)
-        return @cached_tone
-      end
       entry = WINDOW_THEMES[@data[:window_theme].to_i]
       return nil unless entry && entry[1]
       r, g, b, gr = entry[1]
@@ -2079,6 +2073,25 @@ class << Input
   end
 end
 
+# Filter a separate cached copy so the original artwork is available on toggle.
+module Cache
+  class << self
+    alias tr_original_bitmap load_bitmap
+    def load_bitmap(folder, name, hue = 0)
+      src = tr_original_bitmap(folder, name, hue)
+      return src unless TROptions[:oled_mode] && !name.empty?
+      return src unless folder =~ %r{^Graphics/(Tilesets|Parallaxes|Battlebacks[12])/$}i
+      key = [:oled, folder, name, hue]
+      return @cache[key] if include?(key)
+      filter = TROptions::Win32.api("tr_scaler.dll", "tr_oled", ["L", "L"], "v")
+      return src unless filter
+      copy = src.clone
+      filter.call(TROptions::Scaler.bitmap_pixels_addr(copy), copy.width * copy.height)
+      @cache[key] = copy
+    end
+  end
+end
+
 #==============================================================================
 # ■ Graphics hook — Overlay / FPS / Unfocused mute updates
 #==============================================================================
@@ -2543,8 +2556,7 @@ class Window_SpeakerName < Window_Base
     contents.clear
     reset_font_settings
     if bg != 0
-      dim_col = TROptions[:oled_mode] ? Color.new(0, 0, 0, 255) : DIM_BG_COLOR
-      contents.fill_rect(0, 0, contents_width, contents_height, dim_col)
+      contents.fill_rect(0, 0, contents_width, contents_height, DIM_BG_COLOR)
       rule_col = (@speaker_kind == :thought) ? THOUGHT_RULE : SPEECH_RULE
       contents.fill_rect(4, contents_height - 2, contents_width - 8, 2, rule_col)
     end
@@ -2985,13 +2997,13 @@ class Window_OptionsList < Window_Selectable
       {:type => :slider, :key => :brightness,       :label => "Screen Brightness",
        :min => -40, :max => 40, :step => 10,
        :help => "Adjust screen brightness (-40% to +40%)."},
+      {:type => :toggle, :key => :oled_mode,        :label => "OLED Mode",
+       :help => "Make near-black map tiles and battle backgrounds true black."},
       {:type => :slider, :key => :window_opacity,   :label => "Window Opacity",
        :min => 50, :max => 100, :step => 5,
        :help => "Adjust dialogue and menu window opacity."},
       {:type => :cycle,  :key => :window_theme,     :label => "Window Theme",
        :help => "Choose a color tint for dialogue and menus."},
-      {:type => :toggle, :key => :oled_mode,        :label => "OLED Mode",
-       :help => "Use true #000000 pure-black window backgrounds for OLED displays."},
       {:type => :cycle,  :key => :font_style,       :label => "Font Style",
        :help => "Adjust text weight, shadow, and outline style."},
       {:type => :cycle,  :key => :speaker_style,    :label => "Speaker Style",
@@ -3277,7 +3289,7 @@ class Window_OptionsList < Window_Selectable
       TROptions::Scaler.mark_dirty
     when :brightness, :show_fps
       TROptions::Overlay.refresh
-    when :window_opacity, :oled_mode
+    when :window_opacity
       TROptions.bump_window_opacity
     when :font_style
       TROptions.apply_font_style

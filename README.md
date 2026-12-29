@@ -4,6 +4,8 @@ Enhancement patch for **Tenka Ran RPG** (*Tenkaran* / 天下乱RPG, RPG Maker VX
 
 Contains **no game assets**—only standalone source code, a zero-CRT GPU scaler DLL, and a reversible patcher.
 
+**Graphics → OLED Mode** turns near-black map tiles, panoramas and battle backgrounds true black. It preserves transparency, window colors and opacity.
+
 ## Features
 
 - **Graphics & Display**
@@ -25,7 +27,7 @@ Contains **no game assets**—only standalone source code, a zero-CRT GPU scaler
 
 ## Installation (Drag & Drop)
 
-1. Download `TenkaRan-Enhancement-Patch-v0.2.2-DragAndDrop.zip` from the [latest release](https://github.com/domainus/tenka-ran-enhancement-patch/releases/latest).
+1. Download `TenkaRan-Enhancement-Patch-v0.2.5-DragAndDrop.zip` from the [latest release](https://github.com/domainus/tenka-ran-enhancement-patch/releases/latest).
 2. Extract all files directly into your Tenka Ran folder (beside `Game.exe`), overwriting `Game.ini` when prompted.
 3. Launch `Game.exe` normally — no Python or Proton launch options required (`tr_scaler.dll` proxies `System\RGSS301.dll` and loads `tr_options.rb` at startup without modifying `Data/Scripts.rvdata2`).
    - Open **Options** from the Title Screen, the in-game menu, or anytime via **F10**.
